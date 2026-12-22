@@ -26,6 +26,7 @@ from sklearn.ensemble import HistGradientBoostingClassifier
 from sklearn.preprocessing import StandardScaler, OneHotEncoder
 from sklearn.compose import ColumnTransformer
 from sklearn.pipeline import Pipeline
+from sklearn.inspection import permutation_importance
 from sklearn.metrics import (roc_auc_score, average_precision_score,
                              precision_recall_fscore_support, confusion_matrix,
                              classification_report)
@@ -72,7 +73,8 @@ def main(csv, out):
 
     pre = ColumnTransformer([
         ("num", StandardScaler(), num),
-        ("cat", OneHotEncoder(handle_unknown="ignore"), cat),
+        # drop="if_binary": one column for gender, not two perfectly collinear ones
+        ("cat", OneHotEncoder(handle_unknown="ignore", drop="if_binary"), cat),
     ])
 
     models = {
@@ -103,13 +105,7 @@ def main(csv, out):
         if ap > best_ap:
             best_ap, best_name, best_pipe = ap, name, pipe
 
-    # ---- permutation-free importance for the linear model (coefficients) ----
-    lr = models["logreg"]
-    feat_names = (num + list(best_pipe.named_steps["pre"]
-                  .named_transformers_["cat"].get_feature_names_out(cat))) \
-                  if False else None  # coefficients reported from logreg pipe below
-
-    # refit logreg alone to expose coefficients with names
+    # ---- importance: refit logreg alone to expose coefficients with names ----
     lr_pipe = Pipeline([("pre", pre), ("clf", LogisticRegression(max_iter=1000, class_weight="balanced"))])
     lr_pipe.fit(train[num + cat], y_tr)
     ohe = lr_pipe.named_steps["pre"].named_transformers_["cat"]
@@ -119,6 +115,18 @@ def main(csv, out):
            .assign(abs_coef=lambda d: d.coef.abs())
            .sort_values("abs_coef", ascending=False).head(15))
     imp.to_csv(os.path.join(out, "feature_importance.csv"), index=False)
+
+    # ---- permutation importance for the best model (works for any model) ----
+    #  how much PR-AUC drops when one input column is shuffled on test data
+    sample = test.sample(n=min(50_000, len(test)), random_state=42)
+    perm = permutation_importance(best_pipe, sample[num + cat], sample["is_fraud"],
+                                  scoring="average_precision", n_repeats=3,
+                                  random_state=42, n_jobs=-1)
+    perm_df = (pd.DataFrame({"feature": num + cat,
+                             "pr_auc_drop": perm.importances_mean,
+                             "std": perm.importances_std})
+               .sort_values("pr_auc_drop", ascending=False))
+    perm_df.round(5).to_csv(os.path.join(out, "permutation_importance.csv"), index=False)
 
     # ---- persist best model + metrics + a scored sample for the dashboard ----
     joblib.dump(best_pipe, os.path.join(out, "fraud_model.joblib"))
@@ -134,8 +142,8 @@ def main(csv, out):
                "results": results}
     with open(os.path.join(out, "model_metrics.json"), "w") as f:
         json.dump(summary, f, indent=2)
-    print("\nBest model:", best_name, "| top features by |coef|:")
-    print(imp[["feature", "coef"]].head(8).to_string(index=False))
+    print("\nBest model:", best_name, "| top features by permutation importance (PR-AUC drop):")
+    print(perm_df.head(8).to_string(index=False))
     print("\nArtifacts written to", out)
 
 

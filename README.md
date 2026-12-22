@@ -26,6 +26,7 @@
 - [How it was planned](#-how-it-was-planned-design-decisions)
 - [Project structure](#-project-structure)
 - [Run it yourself](#-run-it-yourself)
+- [Limitations and next steps](#-limitations-and-next-steps)
 - [Concepts glossary](#-concepts-glossary)
 
 ---
@@ -40,7 +41,7 @@ fraud?"* This project answers both:
 2. **Analyses** spending with SQL — KPIs, monthly trends, merchant-category mix and
    customer segmentation using CTEs and window functions.
 3. **Detects fraud** in two escalating layers: an explainable SQL **rule engine**,
-   then a supervised **machine-learning model** that more than doubles precision.
+   then a supervised **machine-learning model** that beats the rules on both precision and recall.
 4. **Visualises** everything in an interactive Streamlit dashboard (rebuildable in
    Tableau / Power BI from the same extracts).
 
@@ -50,12 +51,16 @@ fraud?"* This project answers both:
 
 | Metric | Value |
 |---|---|
-| Transactions analysed | **1,011,977** |
-| Total spend | **$110.5M** |
+| Transactions analysed | **1,026,977** |
+| Total spend | **$111.1M** |
 | Active cards | 2,000 |
-| Overall fraud rate | **1.76%** ($5.36M) |
-| SQL rule engine (≥2 rules) | precision **0.47** · recall **0.33** (27× lift) |
-| ML model (top-2% flagged) | precision **0.62** · recall **0.71** · **PR-AUC 0.73** |
+| Overall fraud rate | **1.73%** ($5.37M) |
+| SQL rule engine (≥2 rules) on the test window | precision **0.38** · recall **0.33** |
+| ML model (top-2% flagged) on the test window | precision **0.61** · recall **0.71** · **PR-AUC 0.73** |
+
+The test window is the most recent 20% of transactions, so the rules and the model
+are scored on exactly the same rows. All numbers come from the files committed in
+`outputs/`.
 
 ![Rules vs ML](assets/rules_vs_ml.png)
 
@@ -101,9 +106,13 @@ write all results to `outputs/` → a dashboard reads those results.
 
 ## 🗂 The dataset
 
-The generator (`src/generate_data.py`) produces a realistic dataset whose schema
-**mirrors the public Kaggle "Sparkov" credit-card fraud dataset**, so the real
-`fraudTrain.csv` can be dropped in with zero code changes. Sample rows:
+The generator (`src/generate_data.py`) produces a realistic dataset modelled on
+the public Kaggle "Sparkov" credit-card fraud dataset: the same kind of fields
+(card number, merchant, category, amount, cardholder and merchant locations,
+fraud label). The column names differ from Sparkov's (for example
+`trans_datetime` instead of `trans_date_trans_time`), and this dataset adds
+`customer_id`, `age` and a precomputed `dist_km`, so using the real file needs a
+small mapping step first (see [Use real data](#use-real-data)). Sample rows:
 
 | trans_id | trans_datetime | cc_num | category | amt | dist_km | is_fraud |
 |:--|:--|--:|:--|--:|--:|--:|
@@ -116,7 +125,10 @@ The generator (`src/generate_data.py`) produces a realistic dataset whose schema
 **Fraud is not random** — it is generated from interpretable real-world patterns so
 a model can genuinely learn it: higher amounts, online ("card-not-present")
 categories, late-night hours, distance from home, and rapid bursts of charges on
-one card.
+one card. Legitimate cards burst too: 15,000 normal purchases are followed within
+minutes by a second, smaller charge (a split bill, fuel then snacks), so a fast
+second charge is a hint rather than proof. About 26% of charges made within
+10 minutes of the previous one are fraud.
 
 ---
 
@@ -133,8 +145,10 @@ and customer segmentation into spend quartiles (`NTILE(4)` → Platinum/Gold/Sil
 A transparent 0–3 risk score per transaction: **+1 velocity** (another charge on the
 same card within 10 min), **+1 amount z-score > 3** (unusually large for that card),
 **+1 odd hour** (00:00–04:00). A "distance from home" rule was **tested and dropped**
-— legitimate travel made it flag ~60% of transactions. Requiring ≥2 rules flags just
-1.2% of volume, of which **47% are fraud** (a 27× lift over the base rate).
+— legitimate travel made it flag ~60% of transactions. Over all transactions,
+requiring ≥2 rules flags 1.4% of volume, of which **39% are fraud** (a 23× lift over
+the base rate). On the test window, with card baselines learned from earlier
+transactions only, precision is 0.38 and recall 0.33.
 
 ![Fraud by hour](assets/hourly_fraud.png)
 ![Fraud by category](assets/category_fraud.png)
@@ -181,13 +195,22 @@ behaviour a fraud team uses to pick a review budget.
 
 ![PR curve](assets/pr_curve.png)
 
-The model's strongest drivers match the signal built into the data — high amount,
-online categories, velocity and distance — confirming it learned real patterns:
+The chart shows **permutation importance** for the best model: how much PR-AUC
+drops on test data when one input is shuffled. Time since the card's previous
+charge matters most, then amount, distance from home and category, matching the
+signal built into the data. Demographics such as gender, age and city size add
+nothing, as expected, since the generator gives them no link to fraud.
+Logistic-regression coefficients are also saved, in `outputs/feature_importance.csv`:
 
 ![Feature importance](assets/feature_importance.png)
 
-**The narrative arc:** descriptive KPIs → explainable rules (high recall, low
-precision) → ML model (high precision *and* recall). Each layer motivates the next.
+**The narrative arc:** descriptive KPIs → explainable rules → ML model with higher
+precision *and* recall on the same rows. Each layer motivates the next.
+
+`sql/03_extracts.sql` scores the rules on the test window
+(`outputs/rules_backtest_test.csv`), and `src/make_charts.py` reads that file and
+`outputs/model_metrics.json` to draw `rules_vs_ml.png`. The all-transactions
+backtest in `02_analytics.sql` is kept for reference in `outputs/analytics_results.txt`.
 
 ---
 
@@ -206,7 +229,7 @@ precision) → ML model (high precision *and* recall). Each layer motivates the 
 ## 📁 Project structure
 
 ```
-p1_cc_analytics/
+Credit-Card-Transaction-Analysis/
 ├── src/
 │   ├── generate_data.py     # build 1M+ transactions with fraud signal
 │   ├── train_model.py       # leakage-safe ML fraud model
@@ -216,12 +239,17 @@ p1_cc_analytics/
 │   ├── 02_analytics.sql     # KPIs, trends, segmentation, rule engine
 │   └── 03_extracts.sql      # clean aggregate CSVs for the dashboard
 ├── dashboard/app.py         # Streamlit + Plotly dashboard
-├── outputs/                 # computed results (CSVs, model, metrics)
+├── outputs/                 # computed results (CSVs, metrics, importances, top-500 scored txns)
 ├── assets/                  # charts used in this README
 ├── docker-compose.yml       # one-command PostgreSQL
 ├── run_all.sh               # end-to-end pipeline
-└── requirements.txt
+├── tests/test_pipeline.py   # generator and model tests (pytest)
+├── requirements.txt
+└── LICENSE
 ```
+
+The trained model (`outputs/fraud_model.joblib`) and the generated data
+(`data/transactions.csv`) are not committed; `run_all.sh` recreates them.
 
 ---
 
@@ -235,16 +263,58 @@ streamlit run dashboard/app.py
 ```
 
 ### Full rebuild — from raw data
+Needs Docker (or your own PostgreSQL) and the `psql` client on your PATH.
 ```bash
-docker compose up -d        # start PostgreSQL on :5432
-export PGHOST=localhost PGPORT=5432 PGUSER=postgres PGPASSWORD=postgres PGDATABASE=cards
+docker compose up -d        # start PostgreSQL 16 on :5432
+export PGHOST=localhost PGPORT=5432 PGUSER=postgres PGDATABASE=cards
+export PGPASSWORD=...       # the POSTGRES_PASSWORD set in docker-compose.yml
 pip install -r requirements.txt
-bash run_all.sh             # generate → load → analytics → train model
+bash run_all.sh             # generate → load → analytics → train model → charts
 streamlit run dashboard/app.py
 ```
-To use real data instead, download the Kaggle "Credit Card Transactions Fraud
-Detection" (Sparkov) `fraudTrain.csv`, save it as `data/transactions.csv`, and skip
-the generation step.
+Run everything from the repository root, because the scripts use relative paths.
+
+### Tests
+```bash
+pip install pytest
+pytest
+```
+The tests generate 40,000 transactions in a temporary folder and check that the
+generator creates its output folder, that legitimate cards also make fast repeat
+charges, and that `train_model.py` writes the metrics, model, top-500 scores and
+both importance files.
+
+### Configuration
+`run_all.sh` and `psql` read the standard PostgreSQL environment variables:
+
+| Variable | Purpose |
+|---|---|
+| `PGHOST`, `PGPORT` | Database host and port |
+| `PGUSER`, `PGPASSWORD` | Database login (match `docker-compose.yml` when using Docker) |
+| `PGDATABASE` | Database name (`run_all.sh` defaults to `cards`) |
+
+The `docker-compose.yml` credentials are local development defaults; change them
+before running the database anywhere shared.
+
+### Use real data
+To use the Kaggle "Credit Card Transactions Fraud Detection" (Sparkov) data,
+download `fraudTrain.csv`, rename its columns to match `sql/01_schema.sql`
+(and derive `customer_id`, `age` and `dist_km`), save it as
+`data/transactions.csv`, then run `run_all.sh` without its generation step.
+
+---
+
+## 🧭 Limitations and next steps
+
+- **The data is synthetic.** Fraud follows the rules written into the generator, so
+  the model's scores show how the pipeline works, not how it would do on a real
+  portfolio. The real Sparkov dataset is the natural next test (see *Use real data*).
+- **Velocity is still the strongest signal.** Fraud bursts are repeated 2 to 4 times
+  while legitimate ones repeat once, so time between charges carries a lot of the
+  signal. Real fraud is often slower and more varied.
+- **One operating point.** Precision and recall are reported for the top 2% of
+  scores. A cost-based threshold, using the value of fraud caught against the cost
+  of each review, would fit how a fraud team actually sets its review budget.
 
 ---
 
