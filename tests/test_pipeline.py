@@ -29,6 +29,13 @@ def test_generator_creates_missing_folder(small_csv):
     assert df["is_fraud"].between(0, 1).all()
 
 
+def test_legitimate_cards_also_burst(small_csv):
+    df = pd.read_csv(small_csv, parse_dates=["trans_datetime"]).sort_values("trans_datetime")
+    fast = df.groupby("cc_num")["trans_datetime"].diff().dt.total_seconds() < 600
+    assert fast[df["is_fraud"] == 0].sum() > fast[df["is_fraud"] == 1].sum() * 0.5
+    assert df.loc[fast, "is_fraud"].mean() < 0.9      # a fast charge is not proof of fraud
+
+
 def test_train_model_outputs(small_csv, tmp_path):
     _load("train_model").main(str(small_csv), str(tmp_path))
     metrics = json.loads((tmp_path / "model_metrics.json").read_text())
@@ -39,5 +46,8 @@ def test_train_model_outputs(small_csv, tmp_path):
     # gender is one column now, never a collinear gender_F + gender_M pair
     assert not ({"gender_F", "gender_M"} <= set(features))
     assert (tmp_path / "fraud_model.joblib").exists()
+    perm = pd.read_csv(tmp_path / "permutation_importance.csv")
+    assert {"feature", "pr_auc_drop", "std"} <= set(perm.columns)
+    assert perm["pr_auc_drop"].is_monotonic_decreasing
     assert len(pd.read_csv(tmp_path / "scored_top500.csv")) == 500
 

@@ -12,7 +12,9 @@ analyst can defend in an interview --
   * higher transaction amounts
   * late-night hours (00:00-04:00)
   * online / "card-not-present" categories
-  * transaction velocity (bursts of charges on one card in minutes)
+  * transaction velocity (bursts of charges on one card in minutes) --
+    legitimate cards burst too (split bills, fuel then snacks), so speed
+    alone is a hint, not proof
   * large geographic distance between the cardholder's home and the merchant
 
 Because the signal is real, a model trained on this data genuinely learns it.
@@ -137,8 +139,11 @@ def main(rows: int, out: str, n_customers: int = 2000, n_merchants: int = 700):
         "is_fraud": is_fraud,
     })
 
-    # ---- inject velocity bursts on a sample of fraud cards ----
-    # take some fraud rows and clone rapid repeats on the same card (minutes apart)
+    # ---- inject velocity bursts ----
+    # Fraud: clone rapid repeats on a sample of fraud cards (minutes apart).
+    # Legitimate: some normal purchases are followed by a second, smaller one
+    # on the same card at the same kind of merchant (split bill, fuel then
+    # snacks). Without these, any burst would mean fraud.
     fraud_rows = df.index[df.is_fraud == 1].to_numpy()
     burst_seed = RNG.choice(fraud_rows, size=min(4000, len(fraud_rows)), replace=False)
     bursts = []
@@ -150,6 +155,16 @@ def main(rows: int, out: str, n_customers: int = 2000, n_merchants: int = 700):
             r["trans_datetime"] = base["trans_datetime"] + pd.Timedelta(minutes=int(RNG.integers(1, 8)))
             r["amt"] = round(float(base["amt"]) * float(RNG.uniform(0.8, 1.2)), 2)
             bursts.append(r)
+
+    legit_rows = df.index[df.is_fraud == 0].to_numpy()
+    legit_seed = RNG.choice(legit_rows, size=min(15000, len(legit_rows)), replace=False)
+    for i in legit_seed:
+        base = df.loc[i]
+        r = base.copy()
+        r["trans_datetime"] = base["trans_datetime"] + pd.Timedelta(minutes=int(RNG.integers(1, 10)))
+        r["amt"] = round(float(base["amt"]) * float(RNG.uniform(0.1, 0.6)), 2)
+        bursts.append(r)
+
     if bursts:
         df = pd.concat([df, pd.DataFrame(bursts)], ignore_index=True)
 

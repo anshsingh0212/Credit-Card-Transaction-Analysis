@@ -4,20 +4,23 @@
 set -e
 DB=${PGDATABASE:-cards}
 
-echo "1/5  generating data"
+echo "1/6  generating data"
 python3 src/generate_data.py --rows 1000000 --out data/transactions.csv
 
-echo "2/5  creating schema"
+echo "2/6  creating schema"
 psql -d "$DB" -f sql/01_schema.sql
 
-echo "3/5  loading data"
+echo "3/6  loading data"
 psql -d "$DB" -c "\copy transactions FROM 'data/transactions.csv' WITH (FORMAT csv, HEADER true)"
 
-echo "4/5  running analytics + writing dashboard extracts"
+echo "4/6  running analytics + writing dashboard extracts"
 psql -d "$DB" -f sql/02_analytics.sql > outputs/analytics_results.txt
 psql -d "$DB" -f sql/03_extracts.sql
 
-echo "5/5  training fraud model"
+echo "5/6  training fraud model"
 python3 src/train_model.py --csv data/transactions.csv --out outputs
+
+echo "6/6  drawing README charts"
+python3 src/make_charts.py
 
 echo "Done. Launch dashboard with:  streamlit run dashboard/app.py"

@@ -1,0 +1,16 @@
+feature,pr_auc_drop,std
+secs_since_prev,0.60703,0.00143
+log_amt,0.27284,0.0056
+dist_km,0.07437,0.00515
+category,0.06574,0.00177
+hour,0.01225,0.00014
+amt_zscore,0.01159,0.00075
+is_online,0.00933,0.00053
+is_night,0.0008,9e-05
+state,0.00071,0.0003
+gender,0.00045,0.00041
+amt,0.0,0.0
+velocity_flag,0.0,0.0
+dow,-4e-05,0.00028
+age,-0.00043,0.00068
+city_pop,-0.00114,0.00064

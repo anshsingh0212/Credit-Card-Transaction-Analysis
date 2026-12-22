@@ -51,14 +51,16 @@ fraud?"* This project answers both:
 
 | Metric | Value |
 |---|---|
-| Transactions analysed | **1,011,977** |
-| Total spend | **$110.5M** |
+| Transactions analysed | **1,026,977** |
+| Total spend | **$111.1M** |
 | Active cards | 2,000 |
-| Overall fraud rate | **1.76%** ($5.37M) |
-| SQL rule engine (≥2 rules, all transactions) | precision **0.47** · recall **0.33** (27× lift) |
-| ML model (top-2% flagged, latest 20% of transactions) | precision **0.63** · recall **0.73** · **PR-AUC 0.75** |
+| Overall fraud rate | **1.73%** ($5.37M) |
+| SQL rule engine (≥2 rules) on the test window | precision **0.38** · recall **0.33** |
+| ML model (top-2% flagged) on the test window | precision **0.61** · recall **0.71** · **PR-AUC 0.73** |
 
-All numbers come from the files committed in `outputs/`.
+The test window is the most recent 20% of transactions, so the rules and the model
+are scored on exactly the same rows. All numbers come from the files committed in
+`outputs/`.
 
 ![Rules vs ML](assets/rules_vs_ml.png)
 
@@ -123,7 +125,10 @@ small mapping step first (see [Use real data](#use-real-data)). Sample rows:
 **Fraud is not random** — it is generated from interpretable real-world patterns so
 a model can genuinely learn it: higher amounts, online ("card-not-present")
 categories, late-night hours, distance from home, and rapid bursts of charges on
-one card.
+one card. Legitimate cards burst too: 15,000 normal purchases are followed within
+minutes by a second, smaller charge (a split bill, fuel then snacks), so a fast
+second charge is a hint rather than proof. About 26% of charges made within
+10 minutes of the previous one are fraud.
 
 ---
 
@@ -140,8 +145,10 @@ and customer segmentation into spend quartiles (`NTILE(4)` → Platinum/Gold/Sil
 A transparent 0–3 risk score per transaction: **+1 velocity** (another charge on the
 same card within 10 min), **+1 amount z-score > 3** (unusually large for that card),
 **+1 odd hour** (00:00–04:00). A "distance from home" rule was **tested and dropped**
-— legitimate travel made it flag ~60% of transactions. Requiring ≥2 rules flags just
-1.2% of volume, of which **47% are fraud** (a 27× lift over the base rate).
+— legitimate travel made it flag ~60% of transactions. Over all transactions,
+requiring ≥2 rules flags 1.4% of volume, of which **39% are fraud** (a 23× lift over
+the base rate). On the test window, with card baselines learned from earlier
+transactions only, precision is 0.38 and recall 0.33.
 
 ![Fraud by hour](assets/hourly_fraud.png)
 ![Fraud by category](assets/category_fraud.png)
@@ -188,24 +195,22 @@ behaviour a fraud team uses to pick a review budget.
 
 ![PR curve](assets/pr_curve.png)
 
-The chart shows the top coefficients of the companion logistic-regression model
-(direction and strength on standardised features); the best model (gradient
-boosting) is not linear, so it has no coefficients of its own. Amount
-(`log_amt`), distance from home (`dist_km`) and velocity are among the strongest
-positive drivers, matching the signal built into the data. Category and gender
-terms are one-hot encoded, so read them relative to each other rather than on
-their own:
+The chart shows **permutation importance** for the best model: how much PR-AUC
+drops on test data when one input is shuffled. Time since the card's previous
+charge matters most, then amount, distance from home and category, matching the
+signal built into the data. Demographics such as gender, age and city size add
+nothing, as expected, since the generator gives them no link to fraud.
+Logistic-regression coefficients are also saved, in `outputs/feature_importance.csv`:
 
 ![Feature importance](assets/feature_importance.png)
 
 **The narrative arc:** descriptive KPIs → explainable rules → ML model with higher
-precision *and* recall. Each layer motivates the next.
+precision *and* recall on the same rows. Each layer motivates the next.
 
-The two are measured slightly differently: the rule backtest in `02_analytics.sql`
-runs over all transactions, with each card's baseline taken from its full history,
-while the ML numbers come from the most recent 20% of transactions only.
-`src/make_charts.py` reads both from `outputs/analytics_results.txt` and
-`outputs/model_metrics.json` to draw `rules_vs_ml.png`.
+`sql/03_extracts.sql` scores the rules on the test window
+(`outputs/rules_backtest_test.csv`), and `src/make_charts.py` reads that file and
+`outputs/model_metrics.json` to draw `rules_vs_ml.png`. The all-transactions
+backtest in `02_analytics.sql` is kept for reference in `outputs/analytics_results.txt`.
 
 ---
 
@@ -234,7 +239,7 @@ Credit-Card-Transaction-Analysis/
 │   ├── 02_analytics.sql     # KPIs, trends, segmentation, rule engine
 │   └── 03_extracts.sql      # clean aggregate CSVs for the dashboard
 ├── dashboard/app.py         # Streamlit + Plotly dashboard
-├── outputs/                 # computed results (CSVs, metrics, top-500 scored txns)
+├── outputs/                 # computed results (CSVs, metrics, importances, top-500 scored txns)
 ├── assets/                  # charts used in this README
 ├── docker-compose.yml       # one-command PostgreSQL
 ├── run_all.sh               # end-to-end pipeline
@@ -264,8 +269,7 @@ docker compose up -d        # start PostgreSQL 16 on :5432
 export PGHOST=localhost PGPORT=5432 PGUSER=postgres PGDATABASE=cards
 export PGPASSWORD=...       # the POSTGRES_PASSWORD set in docker-compose.yml
 pip install -r requirements.txt
-bash run_all.sh             # generate → load → analytics → train model
-python3 src/make_charts.py  # optional: redraw the README charts in assets/
+bash run_all.sh             # generate → load → analytics → train model → charts
 streamlit run dashboard/app.py
 ```
 Run everything from the repository root, because the scripts use relative paths.
@@ -276,8 +280,9 @@ pip install pytest
 pytest
 ```
 The tests generate 40,000 transactions in a temporary folder and check that the
-generator creates its output folder and that `train_model.py` writes the metrics,
-model, top-500 scores and feature importances.
+generator creates its output folder, that legitimate cards also make fast repeat
+charges, and that `train_model.py` writes the metrics, model, top-500 scores and
+both importance files.
 
 ### Configuration
 `run_all.sh` and `psql` read the standard PostgreSQL environment variables:
@@ -301,15 +306,15 @@ download `fraudTrain.csv`, rename its columns to match `sql/01_schema.sql`
 
 ## 🧭 Limitations and next steps
 
-- **Velocity bursts are cloned from fraud rows only**, so a charge within 10 minutes
-  of another is a very strong hint of fraud in this data, stronger than it would be
-  in real card data. Adding legitimate bursts (for example, split payments) would
-  make the rules and the model work harder.
-- **The rule engine and the model are scored on different rows** (see above).
-  Scoring the rules on the same latest-20% test window would make the comparison
-  exact.
-- **Feature importance comes from the logistic-regression model.** Permutation
-  importance on the gradient-boosting model would show what the best model relies on.
+- **The data is synthetic.** Fraud follows the rules written into the generator, so
+  the model's scores show how the pipeline works, not how it would do on a real
+  portfolio. The real Sparkov dataset is the natural next test (see *Use real data*).
+- **Velocity is still the strongest signal.** Fraud bursts are repeated 2 to 4 times
+  while legitimate ones repeat once, so time between charges carries a lot of the
+  signal. Real fraud is often slower and more varied.
+- **One operating point.** Precision and recall are reported for the top 2% of
+  scores. A cost-based threshold, using the value of fraud caught against the cost
+  of each review, would fit how a fraud team actually sets its review budget.
 
 ---
 

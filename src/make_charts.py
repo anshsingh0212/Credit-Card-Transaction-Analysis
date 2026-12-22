@@ -44,12 +44,12 @@ ax.set_xlabel("Fraud rate (%)")
 ax.set_title("Fraud rate by category — online (_net) categories in orange")
 fig.tight_layout(); fig.savefig(f"{ASSETS}/category_fraud.png"); plt.close()
 
-# 4. Feature importance (logistic coefficients)
-fi = pd.read_csv(f"{OUT}/feature_importance.csv").head(10).iloc[::-1]
+# 4. Feature importance (permutation importance of the best model)
+fi = pd.read_csv(f"{OUT}/permutation_importance.csv").head(10).iloc[::-1]
 fig, ax = plt.subplots(figsize=(7, 4))
-ax.barh(fi["feature"], fi["coef"], color=[ACCENT if v < 0 else NAVY for v in fi["coef"]])
-ax.set_xlabel("Logistic-regression coefficient (direction & strength)")
-ax.set_title("Top drivers of fraud risk")
+ax.barh(fi["feature"], fi["pr_auc_drop"], xerr=fi["std"], color=NAVY)
+ax.set_xlabel("Drop in PR-AUC when the feature is shuffled")
+ax.set_title("What the fraud model relies on")
 fig.tight_layout(); fig.savefig(f"{ASSETS}/feature_importance.png"); plt.close()
 
 # 5. Precision-Recall curve (recompute on the time-based test split)
@@ -74,23 +74,14 @@ ax.set_xlabel("Recall"); ax.set_ylabel("Precision")
 ax.set_title(f"Precision–Recall curve (PR-AUC = {ap:.2f})"); ax.legend()
 fig.tight_layout(); fig.savefig(f"{ASSETS}/pr_curve.png"); plt.close()
 
-# 6. Rule engine vs ML (precision/recall comparison)
-#    Rules: the backtest table at the end of analytics_results.txt
-#    ("flagged | txns | frauds | pct_fraud_in_bucket", rows f and t).
-#    ML: the best model's operating point in model_metrics.json.
-def rule_backtest(path=f"{OUT}/analytics_results.txt"):
-    rows = {}
-    for line in open(path):
-        cells = [c.strip() for c in line.split("|")]
-        if len(cells) == 4 and cells[0] in ("t", "f"):
-            rows[cells[0]] = (int(cells[1]), int(cells[2]))
-    (t_txns, t_fraud), (_, f_fraud) = rows["t"], rows["f"]
-    return [t_fraud / t_txns, t_fraud / (t_fraud + f_fraud)]
-
+# 6. Rule engine vs ML on the same test window (latest 20% of transactions)
+#    Rules: rules_backtest_test.csv from 03_extracts.sql
+#    ML: the best model's operating point in model_metrics.json
+rb = pd.read_csv(f"{OUT}/rules_backtest_test.csv").iloc[0]
 metrics = json.load(open(f"{OUT}/model_metrics.json"))
 best = metrics["results"][metrics["best_model"]]
 labels = ["Precision", "Recall"]
-rules = rule_backtest(); ml = [best["precision@2pct"], best["recall@2pct"]]
+rules = [rb["precision"], rb["recall"]]; ml = [best["precision@2pct"], best["recall@2pct"]]
 x = np.arange(2); w = 0.36
 fig, ax = plt.subplots(figsize=(6, 3.8))
 ax.bar(x-w/2, rules, w, label="SQL rule engine (≥2 rules)", color=GREY)
@@ -98,7 +89,7 @@ ax.bar(x+w/2, ml, w, label="ML model (top-2% flagged)", color=NAVY)
 ax.set_xticks(x); ax.set_xticklabels(labels); ax.set_ylim(0,1)
 for i,v in enumerate(rules): ax.text(i-w/2, v+.02, f"{v:.0%}", ha="center")
 for i,v in enumerate(ml): ax.text(i+w/2, v+.02, f"{v:.0%}", ha="center")
-ax.set_title("Rules vs ML — same goal, better precision & recall"); ax.legend()
+ax.set_title("Rules vs ML on the same test window"); ax.legend()
 fig.tight_layout(); fig.savefig(f"{ASSETS}/rules_vs_ml.png"); plt.close()
 
 print("charts written:", sorted(os.listdir(ASSETS)))
