@@ -26,6 +26,7 @@
 - [How it was planned](#-how-it-was-planned-design-decisions)
 - [Project structure](#-project-structure)
 - [Run it yourself](#-run-it-yourself)
+- [Limitations and next steps](#-limitations-and-next-steps)
 - [Concepts glossary](#-concepts-glossary)
 
 ---
@@ -53,9 +54,11 @@ fraud?"* This project answers both:
 | Transactions analysed | **1,011,977** |
 | Total spend | **$110.5M** |
 | Active cards | 2,000 |
-| Overall fraud rate | **1.76%** ($5.36M) |
-| SQL rule engine (≥2 rules) | precision **0.47** · recall **0.33** (27× lift) |
-| ML model (top-2% flagged) | precision **0.62** · recall **0.71** · **PR-AUC 0.73** |
+| Overall fraud rate | **1.76%** ($5.37M) |
+| SQL rule engine (≥2 rules, all transactions) | precision **0.47** · recall **0.33** (27× lift) |
+| ML model (top-2% flagged, latest 20% of transactions) | precision **0.62** · recall **0.71** · **PR-AUC 0.73** |
+
+All numbers come from the files committed in `outputs/`.
 
 ![Rules vs ML](assets/rules_vs_ml.png)
 
@@ -101,9 +104,13 @@ write all results to `outputs/` → a dashboard reads those results.
 
 ## 🗂 The dataset
 
-The generator (`src/generate_data.py`) produces a realistic dataset whose schema
-**mirrors the public Kaggle "Sparkov" credit-card fraud dataset**, so the real
-`fraudTrain.csv` can be dropped in with zero code changes. Sample rows:
+The generator (`src/generate_data.py`) produces a realistic dataset modelled on
+the public Kaggle "Sparkov" credit-card fraud dataset: the same kind of fields
+(card number, merchant, category, amount, cardholder and merchant locations,
+fraud label). The column names differ from Sparkov's (for example
+`trans_datetime` instead of `trans_date_trans_time`), and this dataset adds
+`customer_id`, `age` and a precomputed `dist_km`, so using the real file needs a
+small mapping step first (see [Use real data](#use-real-data)). Sample rows:
 
 | trans_id | trans_datetime | cc_num | category | amt | dist_km | is_fraud |
 |:--|:--|--:|:--|--:|--:|--:|
@@ -181,13 +188,23 @@ behaviour a fraud team uses to pick a review budget.
 
 ![PR curve](assets/pr_curve.png)
 
-The model's strongest drivers match the signal built into the data — high amount,
-online categories, velocity and distance — confirming it learned real patterns:
+The chart shows the top coefficients of the companion logistic-regression model
+(direction and strength on standardised features); the best model (gradient
+boosting) is not linear, so it has no coefficients of its own. Amount
+(`log_amt`), distance from home (`dist_km`) and velocity are among the strongest
+positive drivers, matching the signal built into the data. Category and gender
+terms are one-hot encoded, so read them relative to each other rather than on
+their own:
 
 ![Feature importance](assets/feature_importance.png)
 
-**The narrative arc:** descriptive KPIs → explainable rules (high recall, low
-precision) → ML model (high precision *and* recall). Each layer motivates the next.
+**The narrative arc:** descriptive KPIs → explainable rules → ML model with higher
+precision *and* recall. Each layer motivates the next.
+
+The two are measured slightly differently: the rule backtest in `02_analytics.sql`
+runs over all transactions, with each card's baseline taken from its full history,
+while the ML numbers come from the most recent 20% of transactions only. The
+values in `rules_vs_ml.png` are set in `src/make_charts.py` from those two results.
 
 ---
 
@@ -206,7 +223,7 @@ precision) → ML model (high precision *and* recall). Each layer motivates the 
 ## 📁 Project structure
 
 ```
-p1_cc_analytics/
+Credit-Card-Transaction-Analysis/
 ├── src/
 │   ├── generate_data.py     # build 1M+ transactions with fraud signal
 │   ├── train_model.py       # leakage-safe ML fraud model
@@ -216,12 +233,16 @@ p1_cc_analytics/
 │   ├── 02_analytics.sql     # KPIs, trends, segmentation, rule engine
 │   └── 03_extracts.sql      # clean aggregate CSVs for the dashboard
 ├── dashboard/app.py         # Streamlit + Plotly dashboard
-├── outputs/                 # computed results (CSVs, model, metrics)
+├── outputs/                 # computed results (CSVs, metrics, top-500 scored txns)
 ├── assets/                  # charts used in this README
 ├── docker-compose.yml       # one-command PostgreSQL
 ├── run_all.sh               # end-to-end pipeline
-└── requirements.txt
+├── requirements.txt
+└── LICENSE
 ```
+
+The trained model (`outputs/fraud_model.joblib`) and the generated data
+(`data/transactions.csv`) are not committed; `run_all.sh` recreates them.
 
 ---
 
@@ -235,16 +256,50 @@ streamlit run dashboard/app.py
 ```
 
 ### Full rebuild — from raw data
+Needs Docker (or your own PostgreSQL) and the `psql` client on your PATH.
 ```bash
-docker compose up -d        # start PostgreSQL on :5432
-export PGHOST=localhost PGPORT=5432 PGUSER=postgres PGPASSWORD=postgres PGDATABASE=cards
+docker compose up -d        # start PostgreSQL 16 on :5432
+export PGHOST=localhost PGPORT=5432 PGUSER=postgres PGDATABASE=cards
+export PGPASSWORD=...       # the POSTGRES_PASSWORD set in docker-compose.yml
 pip install -r requirements.txt
+mkdir -p data               # the generator writes here and does not create it
 bash run_all.sh             # generate → load → analytics → train model
+python3 src/make_charts.py  # optional: redraw the README charts in assets/
 streamlit run dashboard/app.py
 ```
-To use real data instead, download the Kaggle "Credit Card Transactions Fraud
-Detection" (Sparkov) `fraudTrain.csv`, save it as `data/transactions.csv`, and skip
-the generation step.
+Run everything from the repository root, because the scripts use relative paths.
+
+### Configuration
+`run_all.sh` and `psql` read the standard PostgreSQL environment variables:
+
+| Variable | Purpose |
+|---|---|
+| `PGHOST`, `PGPORT` | Database host and port |
+| `PGUSER`, `PGPASSWORD` | Database login (match `docker-compose.yml` when using Docker) |
+| `PGDATABASE` | Database name (`run_all.sh` defaults to `cards`) |
+
+The `docker-compose.yml` credentials are local development defaults; change them
+before running the database anywhere shared.
+
+### Use real data
+To use the Kaggle "Credit Card Transactions Fraud Detection" (Sparkov) data,
+download `fraudTrain.csv`, rename its columns to match `sql/01_schema.sql`
+(and derive `customer_id`, `age` and `dist_km`), save it as
+`data/transactions.csv`, then run `run_all.sh` without its generation step.
+
+---
+
+## 🧭 Limitations and next steps
+
+- **Velocity bursts are cloned from fraud rows only**, so a charge within 10 minutes
+  of another is a very strong hint of fraud in this data, stronger than it would be
+  in real card data. Adding legitimate bursts (for example, split payments) would
+  make the rules and the model work harder.
+- **The rule engine and the model are scored on different rows** (see above).
+  Scoring the rules on the same latest-20% test window would make the comparison
+  exact.
+- **No automated tests yet.** Good first candidates: the time-based split and the
+  train-only card baseline in `train_model.py`.
 
 ---
 
