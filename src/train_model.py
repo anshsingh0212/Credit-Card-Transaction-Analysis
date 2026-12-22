@@ -72,7 +72,8 @@ def main(csv, out):
 
     pre = ColumnTransformer([
         ("num", StandardScaler(), num),
-        ("cat", OneHotEncoder(handle_unknown="ignore"), cat),
+        # drop="if_binary": one column for gender, not two perfectly collinear ones
+        ("cat", OneHotEncoder(handle_unknown="ignore", drop="if_binary"), cat),
     ])
 
     models = {
@@ -103,13 +104,7 @@ def main(csv, out):
         if ap > best_ap:
             best_ap, best_name, best_pipe = ap, name, pipe
 
-    # ---- permutation-free importance for the linear model (coefficients) ----
-    lr = models["logreg"]
-    feat_names = (num + list(best_pipe.named_steps["pre"]
-                  .named_transformers_["cat"].get_feature_names_out(cat))) \
-                  if False else None  # coefficients reported from logreg pipe below
-
-    # refit logreg alone to expose coefficients with names
+    # ---- importance: refit logreg alone to expose coefficients with names ----
     lr_pipe = Pipeline([("pre", pre), ("clf", LogisticRegression(max_iter=1000, class_weight="balanced"))])
     lr_pipe.fit(train[num + cat], y_tr)
     ohe = lr_pipe.named_steps["pre"].named_transformers_["cat"]

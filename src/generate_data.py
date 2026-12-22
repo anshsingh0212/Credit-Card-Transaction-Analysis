@@ -21,6 +21,7 @@ Usage:
     python src/generate_data.py --rows 1000000 --out data/transactions.csv
 """
 import argparse
+import os
 import numpy as np
 import pandas as pd
 
@@ -155,6 +156,7 @@ def main(rows: int, out: str, n_customers: int = 2000, n_merchants: int = 700):
     df = df.sort_values("trans_datetime").reset_index(drop=True)
     df.insert(0, "trans_id", [f"T{ix:08d}" for ix in range(len(df))])
 
+    os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
     df.to_csv(out, index=False)
     print(f"Rows: {len(df):,}  | fraud rate: {df.is_fraud.mean():.4%}  -> {out}")
 

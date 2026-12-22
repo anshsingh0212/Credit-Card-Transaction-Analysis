@@ -75,8 +75,22 @@ ax.set_title(f"Precision–Recall curve (PR-AUC = {ap:.2f})"); ax.legend()
 fig.tight_layout(); fig.savefig(f"{ASSETS}/pr_curve.png"); plt.close()
 
 # 6. Rule engine vs ML (precision/recall comparison)
+#    Rules: the backtest table at the end of analytics_results.txt
+#    ("flagged | txns | frauds | pct_fraud_in_bucket", rows f and t).
+#    ML: the best model's operating point in model_metrics.json.
+def rule_backtest(path=f"{OUT}/analytics_results.txt"):
+    rows = {}
+    for line in open(path):
+        cells = [c.strip() for c in line.split("|")]
+        if len(cells) == 4 and cells[0] in ("t", "f"):
+            rows[cells[0]] = (int(cells[1]), int(cells[2]))
+    (t_txns, t_fraud), (_, f_fraud) = rows["t"], rows["f"]
+    return [t_fraud / t_txns, t_fraud / (t_fraud + f_fraud)]
+
+metrics = json.load(open(f"{OUT}/model_metrics.json"))
+best = metrics["results"][metrics["best_model"]]
 labels = ["Precision", "Recall"]
-rules = [0.47, 0.33]; ml = [0.62, 0.71]
+rules = rule_backtest(); ml = [best["precision@2pct"], best["recall@2pct"]]
 x = np.arange(2); w = 0.36
 fig, ax = plt.subplots(figsize=(6, 3.8))
 ax.bar(x-w/2, rules, w, label="SQL rule engine (≥2 rules)", color=GREY)

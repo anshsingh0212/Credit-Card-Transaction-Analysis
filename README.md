@@ -41,7 +41,7 @@ fraud?"* This project answers both:
 2. **Analyses** spending with SQL — KPIs, monthly trends, merchant-category mix and
    customer segmentation using CTEs and window functions.
 3. **Detects fraud** in two escalating layers: an explainable SQL **rule engine**,
-   then a supervised **machine-learning model** that more than doubles precision.
+   then a supervised **machine-learning model** that beats the rules on both precision and recall.
 4. **Visualises** everything in an interactive Streamlit dashboard (rebuildable in
    Tableau / Power BI from the same extracts).
 
@@ -56,7 +56,7 @@ fraud?"* This project answers both:
 | Active cards | 2,000 |
 | Overall fraud rate | **1.76%** ($5.37M) |
 | SQL rule engine (≥2 rules, all transactions) | precision **0.47** · recall **0.33** (27× lift) |
-| ML model (top-2% flagged, latest 20% of transactions) | precision **0.62** · recall **0.71** · **PR-AUC 0.73** |
+| ML model (top-2% flagged, latest 20% of transactions) | precision **0.63** · recall **0.73** · **PR-AUC 0.75** |
 
 All numbers come from the files committed in `outputs/`.
 
@@ -203,8 +203,9 @@ precision *and* recall. Each layer motivates the next.
 
 The two are measured slightly differently: the rule backtest in `02_analytics.sql`
 runs over all transactions, with each card's baseline taken from its full history,
-while the ML numbers come from the most recent 20% of transactions only. The
-values in `rules_vs_ml.png` are set in `src/make_charts.py` from those two results.
+while the ML numbers come from the most recent 20% of transactions only.
+`src/make_charts.py` reads both from `outputs/analytics_results.txt` and
+`outputs/model_metrics.json` to draw `rules_vs_ml.png`.
 
 ---
 
@@ -237,6 +238,7 @@ Credit-Card-Transaction-Analysis/
 ├── assets/                  # charts used in this README
 ├── docker-compose.yml       # one-command PostgreSQL
 ├── run_all.sh               # end-to-end pipeline
+├── tests/test_pipeline.py   # generator and model tests (pytest)
 ├── requirements.txt
 └── LICENSE
 ```
@@ -262,12 +264,20 @@ docker compose up -d        # start PostgreSQL 16 on :5432
 export PGHOST=localhost PGPORT=5432 PGUSER=postgres PGDATABASE=cards
 export PGPASSWORD=...       # the POSTGRES_PASSWORD set in docker-compose.yml
 pip install -r requirements.txt
-mkdir -p data               # the generator writes here and does not create it
 bash run_all.sh             # generate → load → analytics → train model
 python3 src/make_charts.py  # optional: redraw the README charts in assets/
 streamlit run dashboard/app.py
 ```
 Run everything from the repository root, because the scripts use relative paths.
+
+### Tests
+```bash
+pip install pytest
+pytest
+```
+The tests generate 40,000 transactions in a temporary folder and check that the
+generator creates its output folder and that `train_model.py` writes the metrics,
+model, top-500 scores and feature importances.
 
 ### Configuration
 `run_all.sh` and `psql` read the standard PostgreSQL environment variables:
@@ -298,8 +308,8 @@ download `fraudTrain.csv`, rename its columns to match `sql/01_schema.sql`
 - **The rule engine and the model are scored on different rows** (see above).
   Scoring the rules on the same latest-20% test window would make the comparison
   exact.
-- **No automated tests yet.** Good first candidates: the time-based split and the
-  train-only card baseline in `train_model.py`.
+- **Feature importance comes from the logistic-regression model.** Permutation
+  importance on the gradient-boosting model would show what the best model relies on.
 
 ---
 
