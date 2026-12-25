@@ -225,7 +225,7 @@ p1_cc_analytics/
 
 ---
 
-## ▶️ Run it yourself
+## 🚀 Run it yourself
 
 ### Quick look — dashboard only (Python, no database)
 Results are pre-computed and included, so the dashboard runs immediately:
